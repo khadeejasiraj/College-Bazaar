@@ -1,0 +1,9 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.env
+.DS_Store
+._*
+# dataset/product_prices.csv (~125 KB) and models/*.pkl (~2 KB) are small and
+# deterministic (fixed seed) - they ARE committed so the service runs after clone.

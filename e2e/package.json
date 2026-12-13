@@ -1,0 +1,7 @@
+{
+  "name": "college-bazaar-e2e",
+  "private": true,
+  "type": "module",
+  "scripts": { "test": "node run.mjs" },
+  "dependencies": { "playwright-core": "^1.0.0" }
+}

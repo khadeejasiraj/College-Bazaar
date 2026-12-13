@@ -1,0 +1,771 @@
+// College Bazaar — Prisma schema (PostgreSQL is the single primary database).
+// Stage 1: Module 1 (Auth & College Verification) + Module 2 (Product Listings).
+// Stage 2: Module 3 (Discovery & Search — query-only, no new tables) + Module 4
+//          (Buying, Selling & Exchange — TransactionRequest and related models).
+// Stage 3: Module 5 (chat) + Module 6 (AI). Stage 4: Module 7 (admin & trust) +
+// Module 8 (reviews, notifications, analytics). Every stage only ADDS models/columns.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ─── Enums ────────────────────────────────────────────────────────────────
+
+enum UserRole {
+  STUDENT
+  ADMIN
+}
+
+/// Module 7: separate from verification. SUSPENDED is reversible; DEACTIVATED is permanent
+/// (the row is kept so listings, transactions and reviews stay intact).
+enum AccountStatus {
+  ACTIVE
+  SUSPENDED
+  DEACTIVATED
+}
+
+enum VerificationStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+enum AcademicYear {
+  FIRST_YEAR
+  SECOND_YEAR
+  THIRD_YEAR
+  FOURTH_YEAR
+}
+
+enum ProductCondition {
+  NEW
+  LIKE_NEW
+  GOOD
+  USED
+}
+
+enum ListingType {
+  FOR_SALE
+  FOR_EXCHANGE
+  FREE_DONATION
+}
+
+enum ProductStatus {
+  ACTIVE
+  SOLD
+  ARCHIVED
+  /// Closed by a completed donation request (Module 4).
+  DONATED
+  /// Closed by a completed exchange request (Module 4) — set on BOTH products.
+  EXCHANGED
+}
+
+/// Module 4: the kind of transaction request. Always derived from the product's listing type.
+enum TransactionType {
+  PURCHASE
+  EXCHANGE
+  DONATION
+}
+
+/// Module 4: request lifecycle. Valid transitions are enforced in request.service.js:
+/// PENDING → ACCEPTED | REJECTED | CANCELLED;  ACCEPTED → COMPLETED | CANCELLED.
+enum RequestStatus {
+  PENDING
+  ACCEPTED
+  REJECTED
+  CANCELLED
+  COMPLETED
+}
+
+enum StorageProvider {
+  CLOUDINARY
+  LOCAL
+}
+
+// ─── Module 1: Users & verification ───────────────────────────────────────
+
+model User {
+  id                   String             @id @default(uuid()) @db.Uuid
+  fullName             String             @db.VarChar(100)
+  /// Always stored lower-case.
+  email                String             @unique @db.VarChar(254)
+  passwordHash         String
+  phoneNumber          String?            @db.VarChar(20)
+  profileImage         String?
+  profileImagePublicId String?
+  profileImageProvider StorageProvider?
+  role                 UserRole           @default(STUDENT)
+  verificationStatus   VerificationStatus @default(PENDING)
+  rejectionReason      String?            @db.VarChar(500)
+  verifiedAt           DateTime?
+  verifiedById         String?            @db.Uuid
+  /// Students must have a department and academic year (enforced in the API); admins do not.
+  departmentId         Int?
+  academicYear         AcademicYear?
+  /// Set for the seeded admin so the first login forces a password change.
+  mustChangePassword   Boolean            @default(false)
+  passwordChangedAt    DateTime?
+  lastLoginAt          DateTime?
+  // Module 7 — trust & safety (changed only by admins, through audited actions)
+  accountStatus        AccountStatus      @default(ACTIVE)
+  suspensionReason     String?            @db.VarChar(500)
+  suspendedAt          DateTime?
+  suspendedById        String?            @db.Uuid
+  deactivatedAt        DateTime?
+  createdAt            DateTime           @default(now())
+  updatedAt            DateTime           @updatedAt
+
+  department             Department?                @relation(fields: [departmentId], references: [id], onDelete: SetNull)
+  suspendedBy            User?                      @relation("UserSuspension", fields: [suspendedById], references: [id], onDelete: SetNull)
+  suspendedUsers         User[]                     @relation("UserSuspension")
+  verifiedBy             User?                      @relation("UserVerification", fields: [verifiedById], references: [id], onDelete: SetNull)
+  verifiedUsers          User[]                     @relation("UserVerification")
+  products               Product[]
+  passwordResetTokens    PasswordResetToken[]
+  refreshTokens          RefreshToken[]
+  // Module 4 — kept as separate named relations so Module 5 (messaging) and
+  // Module 8 (reviews) can hang off the same buyer/seller pair.
+  requestsMade           TransactionRequest[]       @relation("RequestRequester")
+  requestsReceived       TransactionRequest[]       @relation("RequestSeller")
+  requestsCancelled      TransactionRequest[]       @relation("RequestCancelledBy")
+  confirmations          TransactionConfirmation[]
+  statusChanges          TransactionStatusHistory[]
+  // Module 5 — messaging
+  conversations          ConversationParticipant[]
+  messagesSent           Message[]
+  // Module 6 — AI
+  pricePredictions       PricePrediction[]
+  interactions           ProductInteraction[]
+  searchActivity         SearchActivity[]
+  // Module 7 — admin & trust
+  reportsMade            Report[]                   @relation("ReportReporter")
+  reportsAgainst         Report[]                   @relation("ReportReportedUser")
+  reportsHandled         Report[]                   @relation("ReportResolvedBy")
+  auditLogs              AdminAuditLog[]
+  moderatedProducts      Product[]                  @relation("ProductModeratedBy")
+  // Module 8 — reviews & notifications
+  reviewsWritten         Review[]                   @relation("ReviewReviewer")
+  reviewsReceived        Review[]                   @relation("ReviewReviewee")
+  reviewsRemoved         Review[]                   @relation("ReviewRemovedBy")
+  notifications          Notification[]
+  notificationPreference NotificationPreference?
+
+  @@index([role, verificationStatus])
+  @@index([role, accountStatus])
+  @@index([createdAt])
+}
+
+/// Configurable list of departments shown during registration.
+model Department {
+  id        Int      @id @default(autoincrement())
+  name      String   @unique @db.VarChar(100)
+  isActive  Boolean  @default(true)
+  sortOrder Int      @default(0)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  users User[]
+}
+
+/// Administrator-configured email domains allowed to register (e.g. "coet.in").
+model CollegeDomain {
+  id        Int      @id @default(autoincrement())
+  domain    String   @unique @db.VarChar(253)
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model PasswordResetToken {
+  id        String    @id @default(uuid()) @db.Uuid
+  userId    String    @db.Uuid
+  /// SHA-256 of the raw token; the raw token is only ever sent to the user.
+  tokenHash String    @unique
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+/// Server-side record of issued refresh tokens, so logout and password
+/// changes can revoke sessions.
+model RefreshToken {
+  id         String    @id @default(uuid()) @db.Uuid
+  userId     String    @db.Uuid
+  tokenHash  String    @unique
+  persistent Boolean   @default(false)
+  expiresAt  DateTime
+  revokedAt  DateTime?
+  createdAt  DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+// ─── Module 2: Product listings ───────────────────────────────────────────
+
+/// Categories live in a table so new ones can be added without code changes
+/// (and so Module 6 recommendations can key off a stable id).
+model Category {
+  id          Int      @id @default(autoincrement())
+  name        String   @unique @db.VarChar(100)
+  slug        String   @unique @db.VarChar(100)
+  description String?  @db.VarChar(300)
+  isActive    Boolean  @default(true)
+  sortOrder   Int      @default(0)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  products Product[]
+}
+
+model Product {
+  id               String           @id @default(uuid()) @db.Uuid
+  title            String           @db.VarChar(120)
+  description      String           @db.Text
+  categoryId       Int
+  condition        ProductCondition
+  listingType      ListingType
+  status           ProductStatus    @default(ACTIVE)
+  /// Monetary values are DECIMAL(10,2) in INR — never floating point.
+  originalPrice    Decimal?         @db.Decimal(10, 2)
+  /// Required (> 0) for FOR_SALE, exactly 0 for FREE_DONATION, NULL for FOR_EXCHANGE (enforced by a CHECK constraint).
+  sellingPrice     Decimal?         @db.Decimal(10, 2)
+  /// Optional estimated value for FOR_EXCHANGE listings only.
+  expectedValue    Decimal?         @db.Decimal(10, 2)
+  currency         String           @default("INR") @db.VarChar(3)
+  /// Age of the product in whole months (numeric so Module 6 can use it as a feature).
+  productAgeMonths Int
+  pickupDetails    String?          @db.VarChar(300)
+  sellerId         String           @db.Uuid
+  /// When the item left the marketplace (SOLD, DONATED or EXCHANGED).
+  soldAt           DateTime?
+  archivedAt       DateTime?
+  /// Module 7: set when an ADMIN removed the listing (status ARCHIVED). The seller cannot restore it.
+  removedByAdminAt DateTime?
+  moderationReason String?          @db.VarChar(500)
+  moderatedById    String?          @db.Uuid
+  createdAt        DateTime         @default(now())
+  updatedAt        DateTime         @updatedAt
+
+  moderatedBy      User?                @relation("ProductModeratedBy", fields: [moderatedById], references: [id], onDelete: SetNull)
+  reports          Report[]
+  /// Restrict: a seller with listings cannot be hard-deleted, so product history stays intact.
+  seller           User                 @relation(fields: [sellerId], references: [id], onDelete: Restrict)
+  category         Category             @relation(fields: [categoryId], references: [id], onDelete: Restrict)
+  images           ProductImage[]
+  requests         TransactionRequest[] @relation("RequestedProduct")
+  offeredIn        ExchangeOffer[]
+  conversations    Conversation[]
+  pricePredictions PricePrediction[]
+  interactions     ProductInteraction[]
+
+  @@index([sellerId, status])
+  @@index([status, createdAt])
+  @@index([categoryId, status])
+  @@index([status, sellingPrice])
+}
+
+model ProductImage {
+  id                 String          @id @default(uuid()) @db.Uuid
+  productId          String          @db.Uuid
+  imageUrl           String
+  /// Cloudinary public_id (or the local file key in local-storage mode).
+  cloudinaryPublicId String?
+  storageProvider    StorageProvider @default(CLOUDINARY)
+  position           Int             @default(0)
+  isPrimary          Boolean         @default(false)
+  createdAt          DateTime        @default(now())
+
+  product Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@index([productId, position])
+}
+
+// ─── Module 4: Buying, selling & exchange ─────────────────────────────────
+// Request-based: no online payment. Students coordinate the handover themselves
+// and BOTH confirm it before the request is COMPLETED and the product closed.
+// Rows are never deleted (products with requests cannot be hard-deleted), so
+// they double as transaction history for Module 8 reviews and analytics.
+
+model TransactionRequest {
+  id              String          @id @default(uuid()) @db.Uuid
+  requestType     TransactionType
+  status          RequestStatus   @default(PENDING)
+  productId       String          @db.Uuid
+  requesterId     String          @db.Uuid
+  /// Copied from the product at creation (never from the client).
+  sellerId        String          @db.Uuid
+  /// Requester's optional note.
+  message         String?         @db.VarChar(500)
+  /// Seller's optional note when accepting/rejecting.
+  responseMessage String?         @db.VarChar(500)
+  /// Why it was cancelled (requester/seller note, or a system reason).
+  cancelReason    String?         @db.VarChar(300)
+  cancelledById   String?         @db.Uuid
+  /// Snapshots so history stays meaningful if the listing is edited later.
+  productTitle    String          @db.VarChar(120)
+  /// Selling price at request time (PURCHASE only, INR).
+  agreedPrice     Decimal?        @db.Decimal(10, 2)
+  acceptedAt      DateTime?
+  rejectedAt      DateTime?
+  cancelledAt     DateTime?
+  completedAt     DateTime?
+  createdAt       DateTime        @default(now())
+  updatedAt       DateTime        @updatedAt
+
+  product       Product                    @relation("RequestedProduct", fields: [productId], references: [id], onDelete: Restrict)
+  requester     User                       @relation("RequestRequester", fields: [requesterId], references: [id], onDelete: Restrict)
+  seller        User                       @relation("RequestSeller", fields: [sellerId], references: [id], onDelete: Restrict)
+  cancelledBy   User?                      @relation("RequestCancelledBy", fields: [cancelledById], references: [id], onDelete: SetNull)
+  exchangeOffer ExchangeOffer?
+  confirmations TransactionConfirmation[]
+  history       TransactionStatusHistory[]
+  conversations Conversation[]
+  reviews       Review[]
+
+  @@index([sellerId, status, createdAt])
+  @@index([requesterId, status, createdAt])
+  @@index([productId, status])
+  @@index([status, completedAt])
+}
+
+/// The product a requester offers in an EXCHANGE request (exactly one per request).
+model ExchangeOffer {
+  id                  String   @id @default(uuid()) @db.Uuid
+  requestId           String   @unique @db.Uuid
+  offeredProductId    String   @db.Uuid
+  offeredProductTitle String   @db.VarChar(120)
+  createdAt           DateTime @default(now())
+
+  request        TransactionRequest @relation(fields: [requestId], references: [id], onDelete: Cascade)
+  offeredProduct Product            @relation(fields: [offeredProductId], references: [id], onDelete: Restrict)
+
+  @@index([offeredProductId])
+}
+
+/// Handover confirmations — one per participant per request.
+model TransactionConfirmation {
+  id          String   @id @default(uuid()) @db.Uuid
+  requestId   String   @db.Uuid
+  userId      String   @db.Uuid
+  confirmedAt DateTime @default(now())
+  createdAt   DateTime @default(now())
+
+  request TransactionRequest @relation(fields: [requestId], references: [id], onDelete: Cascade)
+  user    User               @relation(fields: [userId], references: [id], onDelete: Restrict)
+
+  @@unique([requestId, userId])
+}
+
+/// Audit trail of every status change (changedById NULL = automatic system change).
+model TransactionStatusHistory {
+  id             String         @id @default(uuid()) @db.Uuid
+  requestId      String         @db.Uuid
+  previousStatus RequestStatus?
+  newStatus      RequestStatus
+  changedById    String?        @db.Uuid
+  note           String?        @db.VarChar(300)
+  createdAt      DateTime       @default(now())
+
+  request   TransactionRequest @relation(fields: [requestId], references: [id], onDelete: Cascade)
+  changedBy User?              @relation(fields: [changedById], references: [id], onDelete: SetNull)
+
+  @@index([requestId, createdAt])
+}
+
+// ─── Module 5: Real-time communication (buyer–seller chat) ─────────────────
+// Messages are persisted here BEFORE they are acknowledged or pushed over
+// Socket.IO, so offline users receive them when they return. Conversations are
+// never hard-deleted (a participant can only hide one), so Module 7 can moderate them.
+
+enum MessageType {
+  TEXT
+  /// Generated by the server, e.g. "Purchase request accepted". No sender.
+  SYSTEM
+}
+
+model Conversation {
+  id                   String    @id @default(uuid()) @db.Uuid
+  /// The product the chat is about. Set to NULL if the listing is later deleted (title snapshot kept).
+  productId            String?   @db.Uuid
+  /// The most recent Module 4 request between these two students for this product, if any.
+  transactionRequestId String?   @db.Uuid
+  /// "<smaller user id>:<larger user id>" — with productId, prevents duplicate conversations.
+  participantKey       String    @db.VarChar(80)
+  productTitle         String    @db.VarChar(120)
+  /// Who started it (the interested student); the other participant is the seller.
+  startedById          String?   @db.Uuid
+  lastMessageAt        DateTime?
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  product            Product?                  @relation(fields: [productId], references: [id], onDelete: SetNull)
+  transactionRequest TransactionRequest?       @relation(fields: [transactionRequestId], references: [id], onDelete: SetNull)
+  participants       ConversationParticipant[]
+  messages           Message[]
+
+  @@index([participantKey])
+  @@index([lastMessageAt])
+}
+
+model ConversationParticipant {
+  id             String    @id @default(uuid()) @db.Uuid
+  conversationId String    @db.Uuid
+  userId         String    @db.Uuid
+  joinedAt       DateTime  @default(now())
+  /// Everything up to this moment has been read by this participant.
+  lastReadAt     DateTime?
+  isMuted        Boolean   @default(false)
+  /// Hidden from this participant's list ("delete conversation"); a new message un-hides it.
+  hiddenAt       DateTime?
+
+  conversation Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  user         User         @relation(fields: [userId], references: [id], onDelete: Restrict)
+
+  @@unique([conversationId, userId])
+  @@index([userId, hiddenAt])
+}
+
+model Message {
+  id              String      @id @default(uuid()) @db.Uuid
+  conversationId  String      @db.Uuid
+  /// NULL only for SYSTEM messages.
+  senderId        String?     @db.Uuid
+  content         String      @db.VarChar(2000)
+  messageType     MessageType @default(TEXT)
+  /// Client-generated id that makes sending idempotent (retries after a reconnect never duplicate a message).
+  clientMessageId String?     @db.VarChar(64)
+  /// When the other participant read it (read receipt).
+  readAt          DateTime?
+  createdAt       DateTime    @default(now())
+  updatedAt       DateTime    @updatedAt
+
+  conversation Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  sender       User?        @relation(fields: [senderId], references: [id], onDelete: Restrict)
+
+  @@unique([senderId, clientMessageId])
+  @@index([conversationId, createdAt])
+  @@index([senderId, createdAt])
+}
+
+// ─── Module 6: AI-powered features ─────────────────────────────────────────
+// The Python/Flask service only does the maths; Node owns these tables.
+
+/// Every AI price suggestion, kept SEPARATE from the seller's final listing price.
+model PricePrediction {
+  id               String           @id @default(uuid()) @db.Uuid
+  userId           String           @db.Uuid
+  /// Set when the seller publishes the listing the suggestion was made for.
+  productId        String?          @db.Uuid
+  originalPrice    Decimal          @db.Decimal(10, 2)
+  productAgeMonths Int
+  condition        ProductCondition
+  categoryId       Int
+  /// Snapshot of the category name sent to the model.
+  categoryName     String           @db.VarChar(100)
+  predictedPrice   Decimal          @db.Decimal(10, 2)
+  /// Unclamped model output (before the business rules in ai-service/predict.py).
+  rawPrediction    Decimal?         @db.Decimal(12, 2)
+  modelVersion     String           @db.VarChar(50)
+  /// true when the published selling price equals the suggestion (analytics for Module 8).
+  suggestionUsed   Boolean?
+  createdAt        DateTime         @default(now())
+
+  user    User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  product Product? @relation(fields: [productId], references: [id], onDelete: SetNull)
+
+  @@index([userId, createdAt])
+  @@index([productId])
+  @@index([modelVersion])
+}
+
+enum InteractionType {
+  VIEW
+  SEARCH_CLICK
+  PURCHASE_REQUEST
+  EXCHANGE_REQUEST
+  DONATION_REQUEST
+}
+
+/// Lightweight activity for recommendations. ONE row per (student, product, type):
+/// repeats only bump `count`/`lastAt` (deduplicated), and rows older than the
+/// retention window are pruned. No other personal data is stored.
+model ProductInteraction {
+  id              String          @id @default(uuid()) @db.Uuid
+  userId          String          @db.Uuid
+  productId       String          @db.Uuid
+  interactionType InteractionType
+  count           Int             @default(1)
+  firstAt         DateTime        @default(now())
+  lastAt          DateTime        @default(now())
+
+  user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  product Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, productId, interactionType])
+  @@index([userId, lastAt])
+  @@index([productId, interactionType, lastAt])
+}
+
+/// A student's recent marketplace searches (normalised keywords only; latest 30 kept).
+model SearchActivity {
+  id     String   @id @default(uuid()) @db.Uuid
+  userId String   @db.Uuid
+  query  String   @db.VarChar(100)
+  count  Int      @default(1)
+  lastAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, query])
+  @@index([userId, lastAt])
+}
+
+/// Metadata of each model version that served predictions (no training data, no file paths).
+model AiModelVersion {
+  modelVersion   String    @id @db.VarChar(50)
+  algorithm      String    @db.VarChar(120)
+  datasetVersion String    @db.VarChar(50)
+  datasetType    String    @db.VarChar(50)
+  trainedAt      DateTime?
+  /// { mae, mse, rmse, r2 } on the held-out test set, as reported by the AI service.
+  metrics        Json
+  firstSeenAt    DateTime  @default(now())
+}
+
+// ─── Module 7: Admin & trust management ────────────────────────────────────
+
+enum ReportTargetType {
+  PRODUCT
+  USER
+  REVIEW
+}
+
+enum ReportCategory {
+  PROHIBITED_ITEM
+  INAPPROPRIATE_CONTENT
+  FRAUD_OR_SCAM
+  SUSPICIOUS_ACTIVITY
+  HARASSMENT
+  FAKE_PROFILE
+  SPAM
+  OTHER
+}
+
+enum ReportStatus {
+  PENDING
+  UNDER_REVIEW
+  RESOLVED
+  REJECTED
+}
+
+/// What the admin did when resolving a report (the action itself is also in AdminAuditLog).
+enum ReportAction {
+  NONE
+  PRODUCT_REMOVED
+  USER_SUSPENDED
+  REVIEW_REMOVED
+}
+
+/// A student's complaint about a listing, another student or a review.
+/// One OPEN report per reporter per target (partial unique index on targetKey).
+model Report {
+  id                String           @id @default(uuid()) @db.Uuid
+  reporterId        String           @db.Uuid
+  targetType        ReportTargetType
+  /// Set for USER reports, and filled with the seller / review author for PRODUCT and REVIEW reports.
+  reportedUserId    String?          @db.Uuid
+  productId         String?          @db.Uuid
+  reviewId          String?          @db.Uuid
+  /// "<TYPE>:<id>" of the target — used for duplicate prevention.
+  targetKey         String           @db.VarChar(60)
+  /// Snapshot so the report stays readable if the listing changes.
+  productTitle      String?          @db.VarChar(120)
+  category          ReportCategory
+  description       String           @db.VarChar(1000)
+  status            ReportStatus     @default(PENDING)
+  /// Internal — never shown to the reporter.
+  adminNotes        String?          @db.Text
+  /// Shown to the reporter once RESOLVED or REJECTED.
+  resolutionDetails String?          @db.VarChar(1000)
+  actionTaken       ReportAction?
+  resolvedById      String?          @db.Uuid
+  resolvedAt        DateTime?
+  createdAt         DateTime         @default(now())
+  updatedAt         DateTime         @updatedAt
+
+  reporter     User     @relation("ReportReporter", fields: [reporterId], references: [id], onDelete: Restrict)
+  reportedUser User?    @relation("ReportReportedUser", fields: [reportedUserId], references: [id], onDelete: SetNull)
+  product      Product? @relation(fields: [productId], references: [id], onDelete: SetNull)
+  review       Review?  @relation(fields: [reviewId], references: [id], onDelete: SetNull)
+  resolvedBy   User?    @relation("ReportResolvedBy", fields: [resolvedById], references: [id], onDelete: SetNull)
+
+  @@index([status, createdAt])
+  @@index([reporterId, createdAt])
+  @@index([reportedUserId])
+  @@index([productId])
+  @@index([reviewId])
+}
+
+enum AdminActionType {
+  STUDENT_APPROVED
+  STUDENT_REJECTED
+  USER_SUSPENDED
+  USER_REACTIVATED
+  USER_DEACTIVATED
+  PRODUCT_REMOVED
+  PRODUCT_RESTORED
+  REPORT_UPDATED
+  REPORT_RESOLVED
+  REPORT_REJECTED
+  REVIEW_REMOVED
+  REVIEW_RESTORED
+  DOMAIN_ADDED
+  DOMAIN_UPDATED
+}
+
+enum AuditTargetType {
+  USER
+  PRODUCT
+  REPORT
+  REVIEW
+  DOMAIN
+}
+
+/// Append-only record of every administrator action (written in the same DB transaction as the action).
+model AdminAuditLog {
+  id         String          @id @default(uuid()) @db.Uuid
+  adminId    String          @db.Uuid
+  actionType AdminActionType
+  targetType AuditTargetType
+  targetId   String          @db.VarChar(64)
+  reason     String?         @db.VarChar(1000)
+  /// Small, non-sensitive context, e.g. { previousStatus, newStatus, reportId }.
+  metadata   Json?
+  createdAt  DateTime        @default(now())
+
+  admin User @relation(fields: [adminId], references: [id], onDelete: Restrict)
+
+  @@index([createdAt])
+  @@index([adminId, createdAt])
+  @@index([targetType, targetId])
+  @@index([actionType, createdAt])
+}
+
+// ─── Module 8: Reviews, notifications & analytics ──────────────────────────
+
+enum ReviewStatus {
+  VISIBLE
+  /// Removed by an admin (kept for the audit trail, excluded from ratings).
+  REMOVED
+}
+
+/// One review per reviewer per COMPLETED transaction request; the reviewee is the other participant.
+model Review {
+  id            String       @id @default(uuid()) @db.Uuid
+  transactionId String       @db.Uuid
+  reviewerId    String       @db.Uuid
+  revieweeId    String       @db.Uuid
+  rating        Int
+  comment       String?      @db.VarChar(1000)
+  status        ReviewStatus @default(VISIBLE)
+  removedReason String?      @db.VarChar(500)
+  removedById   String?      @db.Uuid
+  removedAt     DateTime?
+  createdAt     DateTime     @default(now())
+  updatedAt     DateTime     @updatedAt
+
+  transaction TransactionRequest @relation(fields: [transactionId], references: [id], onDelete: Restrict)
+  reviewer    User               @relation("ReviewReviewer", fields: [reviewerId], references: [id], onDelete: Restrict)
+  reviewee    User               @relation("ReviewReviewee", fields: [revieweeId], references: [id], onDelete: Restrict)
+  removedBy   User?              @relation("ReviewRemovedBy", fields: [removedById], references: [id], onDelete: SetNull)
+  reports     Report[]
+
+  @@unique([transactionId, reviewerId])
+  @@index([revieweeId, status, createdAt])
+  @@index([reviewerId, createdAt])
+}
+
+enum NotificationCategory {
+  TRANSACTION
+  CHAT
+  PRODUCT
+  REVIEW
+  RECOMMENDATION
+  ACCOUNT
+  REPORT
+}
+
+enum NotificationType {
+  REQUEST_RECEIVED
+  EXCHANGE_OFFER_RECEIVED
+  REQUEST_ACCEPTED
+  REQUEST_REJECTED
+  REQUEST_CANCELLED
+  HANDOVER_CONFIRMED
+  TRANSACTION_COMPLETED
+  NEW_MESSAGE
+  PRODUCT_REMOVED
+  PRODUCT_RESTORED
+  NEW_LISTING_MATCH
+  REVIEW_RECEIVED
+  REPORT_UPDATE
+  ACCOUNT_SUSPENDED
+  ACCOUNT_REACTIVATED
+}
+
+enum NotificationEntity {
+  PRODUCT
+  REQUEST
+  CONVERSATION
+  REPORT
+  REVIEW
+  USER
+}
+
+/// In-app notification, persisted first and then pushed over Socket.IO.
+model Notification {
+  id                String               @id @default(uuid()) @db.Uuid
+  userId            String               @db.Uuid
+  type              NotificationType
+  category          NotificationCategory
+  title             String               @db.VarChar(120)
+  message           String               @db.VarChar(500)
+  relatedEntityType NotificationEntity?
+  relatedEntityId   String?              @db.VarChar(64)
+  isRead            Boolean              @default(false)
+  readAt            DateTime?
+  createdAt         DateTime             @default(now())
+  updatedAt         DateTime             @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt])
+  @@index([userId, isRead])
+  @@index([userId, type, relatedEntityId])
+}
+
+/// Optional categories a student can turn off. Account, moderation, report outcomes and
+/// request decisions are always delivered (see notification.service.js).
+model NotificationPreference {
+  id                          String   @id @default(uuid()) @db.Uuid
+  userId                      String   @unique @db.Uuid
+  transactionNotifications    Boolean  @default(true)
+  chatNotifications           Boolean  @default(true)
+  recommendationNotifications Boolean  @default(true)
+  reviewNotifications         Boolean  @default(true)
+  createdAt                   DateTime @default(now())
+  updatedAt                   DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+}

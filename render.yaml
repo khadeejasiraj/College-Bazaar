@@ -1,0 +1,36 @@
+services:
+  - type: web
+    name: college-bazaar
+    runtime: node
+    plan: free
+    buildCommand: cd frontend && npm ci --include=dev && npm run build && cd ../backend && npm ci --include=dev && npx prisma generate && npx prisma migrate deploy && npx prisma db seed
+    startCommand: cd backend && npm start
+    healthCheckPath: /api/health
+    envVars:
+      - { key: NODE_VERSION, value: "22" }
+      - { key: NODE_ENV, value: production }
+      - { key: TRUST_PROXY, value: "true" }
+      - { key: JWT_SECRET, generateValue: true }
+      - { key: JWT_REFRESH_SECRET, generateValue: true }
+      - { key: DATABASE_URL, sync: false }
+      - { key: FRONTEND_URL, sync: false }
+      - { key: ADMIN_EMAIL, sync: false }
+      - { key: ADMIN_PASSWORD, sync: false }
+      - { key: COLLEGE_EMAIL_DOMAINS, sync: false }
+      - { key: CLOUDINARY_CLOUD_NAME, sync: false }
+      - { key: CLOUDINARY_API_KEY, sync: false }
+      - { key: CLOUDINARY_API_SECRET, sync: false }
+      - { key: AI_SERVICE_URL, sync: false }
+      - { key: AI_SERVICE_KEY, sync: false }
+
+  - type: web
+    name: college-bazaar-ai
+    runtime: python
+    plan: free
+    rootDir: ai-service
+    buildCommand: pip install -r requirements.txt
+    startCommand: python app.py
+    envVars:
+      - { key: PYTHON_VERSION, value: "3.11.9" }
+      - { key: FLASK_HOST, value: 0.0.0.0 }
+      - { key: AI_SERVICE_KEY, sync: false }

@@ -1,0 +1,31 @@
+# Dependencies
+node_modules/
+
+# Environment — never commit secrets
+.env
+.env.*
+!.env.example
+
+# Build output
+dist/
+build/
+
+# Local image uploads (dev storage)
+backend/uploads/*
+!backend/uploads/.gitkeep
+
+# Logs & OS files
+*.log
+npm-debug.log*
+.DS_Store
+coverage/
+.vscode/*
+!.vscode/extensions.json
+shots/
+results.json
+
+# Python (ai-service)
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/

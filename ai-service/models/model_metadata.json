@@ -1,0 +1,52 @@
+{
+  "model_version": "price-lr-1.0.0",
+  "algorithm": "LinearRegression (log-target, scikit-learn Pipeline)",
+  "trained_at": "2026-12-11T18:25:26+00:00",
+  "dataset_version": "synthetic-v1",
+  "dataset_type": "synthetic prototype",
+  "training_rows": 3192,
+  "test_rows": 799,
+  "test_size": 0.2,
+  "random_state": 42,
+  "preprocessing": {
+    "input_rows": 4040,
+    "dropped_missing": 9,
+    "dropped_duplicates": 24,
+    "dropped_invalid": 16,
+    "output_rows": 3991,
+    "total_dropped": 49
+  },
+  "features": [
+    "original_price",
+    "product_age_months",
+    "condition",
+    "category"
+  ],
+  "target": "actual_resale_price",
+  "target_transform": "log1p / expm1",
+  "metrics": {
+    "mae": 233.51,
+    "mse": 900635.13,
+    "rmse": 949.02,
+    "r2": 0.9573
+  },
+  "metrics_note": "Held-out test set, original rupee scale, raw model output (before business clamping).",
+  "conditions": [
+    "NEW",
+    "LIKE_NEW",
+    "GOOD",
+    "USED"
+  ],
+  "categories": [
+    "Textbooks and Notes",
+    "Electronics",
+    "Stationery",
+    "Lab Equipment",
+    "Engineering Tools",
+    "Furniture",
+    "Clothing",
+    "Sports Equipment",
+    "Other"
+  ],
+  "sklearn_version": "1.6.1"
+}
